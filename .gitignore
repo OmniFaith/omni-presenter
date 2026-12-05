@@ -1,5 +1,6 @@
 /target
 /assets/web/
+/web/node_modules/
 nlyrics.db
 omni-presenter.db
 /chat-media/

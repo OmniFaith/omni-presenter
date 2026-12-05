@@ -1,4 +1,4 @@
-import type { DesignRenderer, DesignScene } from "./design.js";
+import { DesignRenderer, type DesignScene } from "./design.js";
 
 const byId = <T extends HTMLElement = HTMLElement>(id: string): T =>
   document.getElementById(id) as T;
@@ -20,26 +20,8 @@ const nextPreview = byId("next-preview");
 const designLayer = document.createElement("canvas");
 designLayer.id = "design-layers";
 designLayer.hidden = true;
-Object.assign(designLayer.style, {
-  position: "absolute",
-  inset: "0",
-  width: "100%",
-  height: "100%",
-  pointerEvents: "none",
-  zIndex: "3",
-});
-stage.append(designLayer);
-
-let designRenderer: DesignRenderer | null = null;
-import("/design.js")
-  .then(({ DesignRenderer }: { DesignRenderer: new (c: HTMLCanvasElement) => DesignRenderer }) => {
-    designRenderer = new DesignRenderer(designLayer);
-    if (current) {
-      designRenderer.setScene(current.design ?? null);
-      fit();
-    }
-  })
-  .catch((error) => console.error("Não foi possível carregar o design:", error));
+stage.appendChild(designLayer);
+const designRenderer = new DesignRenderer(designLayer);
 
 const screenId = location.pathname.split("/").filter(Boolean).pop() || "";
 let last = "";
@@ -144,15 +126,17 @@ function updateClock(): void {
   if (stageClock && !stageClock.hidden) {
     const d = new Date();
     stageClock.textContent =
-      d.getHours().toString().padStart(2, "0") +
+      ("0" + d.getHours()).slice(-2) +
       ":" +
-      d.getMinutes().toString().padStart(2, "0");
+      ("0" + d.getMinutes()).slice(-2);
   }
 }
 setInterval(updateClock, 1000);
 
 const fullscreenBtn = byId("fullscreen");
-if (fullscreenBtn) {
+if (!document.documentElement.requestFullscreen) {
+  fullscreenBtn.hidden = true;
+} else {
   fullscreenBtn.onclick = async () => {
     try {
       if (document.fullscreenElement) await document.exitFullscreen();
@@ -202,20 +186,18 @@ function fit(): void {
   stage.style.height = h + "px";
   const scale = h / 720,
     b = s.box || [0, 0, 1, 1];
-  Object.assign(box.style, {
-    left: b[0] * 100 + "%",
-    top: b[1] * 100 + "%",
-    width: b[2] * 100 + "%",
-    height: b[3] * 100 + "%",
-    alignItems:
-      ({ top: "flex-start", bottom: "flex-end" } as Record<string, string>)[
-        s.vertical || ""
-      ] || "center",
-    background: s.boxBackground || "transparent",
-    border: scalePixels(s.boxBorder || "none", scale),
-    borderRadius: s.radius * scale + "px",
-    padding: s.padding * scale + "px",
-  });
+  box.style.left = b[0] * 100 + "%";
+  box.style.top = b[1] * 100 + "%";
+  box.style.width = b[2] * 100 + "%";
+  box.style.height = b[3] * 100 + "%";
+  box.style.alignItems =
+    ({ top: "flex-start", bottom: "flex-end" } as Record<string, string>)[
+      s.vertical || ""
+    ] || "center";
+  box.style.background = s.boxBackground || "transparent";
+  box.style.border = scalePixels(s.boxBorder || "none", scale);
+  box.style.borderRadius = s.radius * scale + "px";
+  box.style.padding = s.padding * scale + "px";
   lyrics.style.letterSpacing = s.letterSpacing * scale + "px";
   const shadows =
     s.shadow && s.shadow !== "none" ? [scalePixels(s.shadow, scale)] : [];
@@ -225,13 +207,11 @@ function fit(): void {
     s.outline || "0 transparent",
     scale,
   );
-  lyrics
-    .querySelectorAll<HTMLElement>(".paragraph")
-    .forEach(
-      (p, i, all) =>
-        (p.style.marginBottom =
-          i + 1 < all.length ? o.paragraph_spacing * scale + "px" : "0"),
-    );
+  const paragraphs = lyrics.querySelectorAll<HTMLElement>(".paragraph");
+  for (let i = 0; i < paragraphs.length; i++) {
+    paragraphs[i].style.marginBottom =
+      i + 1 < paragraphs.length ? o.paragraph_spacing * scale + "px" : "0";
+  }
   let size = Math.max(12, s.size * scale);
   const availableHeight = box.clientHeight - 2 * s.padding * scale;
   const availableWidth = box.clientWidth - 2 * s.padding * scale;
@@ -265,7 +245,12 @@ function fit(): void {
   const targetH = Math.max(1, Math.round(h * resolutionScale));
   if (canvas.width !== targetW) canvas.width = targetW;
   if (canvas.height !== targetH) canvas.height = targetH;
-  designRenderer?.resize(w, h);
+  designRenderer.resize(w, h);
+}
+
+function clearPreviousLayers(): void {
+  const previous = layers.querySelectorAll(".previous-layer");
+  for (let i = 0; i < previous.length; i++) layers.removeChild(previous[i]);
 }
 
 function transition(oldLayer: HTMLElement | null, s: ViewerState): void {
@@ -275,13 +260,14 @@ function transition(oldLayer: HTMLElement | null, s: ViewerState): void {
   activeAnimations = [];
   if (
     !oldLayer ||
+    typeof layer.animate !== "function" ||
     !s.motion ||
     effect === "cut" ||
     s.hidden ||
     !s.text ||
     matchMedia("(prefers-reduced-motion: reduce)").matches
   ) {
-    oldLayer?.remove();
+    if (oldLayer) layers.removeChild(oldLayer);
     return;
   }
   const scale = stage.clientHeight / 720,
@@ -338,6 +324,10 @@ function transition(oldLayer: HTMLElement | null, s: ViewerState): void {
 async function loadFont(s: ViewerState): Promise<void> {
   if (!s.fontUrl || s.fontUrl === fontUrl) return;
   fontUrl = s.fontUrl;
+  if (typeof FontFace !== "function" || !document.fonts) {
+    lyrics.style.fontFamily = JSON.stringify(s.font) + ",Arial,sans-serif";
+    return;
+  }
   const ticket = ++pendingFont;
   try {
     const face = await new FontFace(
@@ -357,9 +347,9 @@ async function loadFont(s: ViewerState): Promise<void> {
 
 function isDirectiveLine(text: string): boolean {
   const t = text.trim();
-  if (t.startsWith("#*")) return true;
-  if (!t.startsWith("//")) return false;
-  const after = t.slice(2).trimStart();
+  if (t.indexOf("#*") === 0) return true;
+  if (t.indexOf("//") !== 0) return false;
+  const after = t.slice(2).trim();
   return /^(f|fonte|font|c|cor|color|t|s|tamanho|size|sombra|shadow|fundo|box|b|a|alinhar|align|l|linha|line|ls|letra|letter)(:|\s)/i.test(
     after,
   );
@@ -373,7 +363,7 @@ function appendFormattedRuns(parent: HTMLElement, text: string): void {
   let match: RegExpExecArray | null;
   while ((match = regex.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      parent.append(
+      parent.appendChild(
         document.createTextNode(text.slice(lastIndex, match.index)),
       );
     }
@@ -381,46 +371,46 @@ function appendFormattedRuns(parent: HTMLElement, text: string): void {
       const span = document.createElement("span");
       span.style.color = match[3].trim();
       appendFormattedRuns(span, match[4]);
-      parent.append(span);
+      parent.appendChild(span);
     } else if (match[5]) {
       const span = document.createElement("span");
       appendFormattedRuns(span, match[7]);
-      parent.append(span);
+      parent.appendChild(span);
     } else if (match[8]) {
       const span = document.createElement("span");
       span.style.fontFamily =
         JSON.stringify(match[9].trim()) + ",Arial,sans-serif";
       appendFormattedRuns(span, match[10]);
-      parent.append(span);
+      parent.appendChild(span);
     } else if (match[11]) {
       const span = document.createElement("span");
       appendFormattedRuns(span, match[13]);
-      parent.append(span);
+      parent.appendChild(span);
     } else if (match[14]) {
       const span = document.createElement("span");
       appendFormattedRuns(span, match[16]);
-      parent.append(span);
+      parent.appendChild(span);
     } else if (match[17] !== undefined) {
       const el = document.createElement("strong");
       appendFormattedRuns(el, match[17]);
-      parent.append(el);
+      parent.appendChild(el);
     } else if (match[18] !== undefined) {
       const el = document.createElement("em");
       appendFormattedRuns(el, match[18]);
-      parent.append(el);
+      parent.appendChild(el);
     } else if (match[19] !== undefined) {
       const el = document.createElement("u");
       appendFormattedRuns(el, match[19]);
-      parent.append(el);
+      parent.appendChild(el);
     } else if (match[20] !== undefined) {
       const el = document.createElement("s");
       appendFormattedRuns(el, match[20]);
-      parent.append(el);
+      parent.appendChild(el);
     }
     lastIndex = regex.lastIndex;
   }
   if (lastIndex < text.length) {
-    parent.append(document.createTextNode(text.slice(lastIndex)));
+    parent.appendChild(document.createTextNode(text.slice(lastIndex)));
   }
 }
 
@@ -437,16 +427,16 @@ function renderStrophe(
   for (const line of lines) {
     if (isDirectiveLine(line)) continue;
     const trimmed = line.trim();
-    if (!showComments && trimmed.startsWith("//")) continue;
+    if (!showComments && trimmed.indexOf("//") === 0) continue;
     if (isNext && !trimmed) continue;
     if (maxLines > 0 && count >= maxLines) break;
     count++;
     const p = document.createElement("span");
     p.className = "paragraph" + (isNext ? " next-paragraph" : "");
-    if (trimmed.startsWith("//")) {
+    if (trimmed.indexOf("//") === 0) {
       p.classList.add("comment");
       p.textContent = trimmed;
-    } else if (line.includes("//")) {
+    } else if (line.indexOf("//") !== -1) {
       const commentIdx = line.indexOf("//");
       const mainPart = line.slice(0, commentIdx);
       const commentPart = line.slice(commentIdx);
@@ -455,12 +445,12 @@ function renderStrophe(
         const cSpan = document.createElement("span");
         cSpan.className = "paragraph comment";
         cSpan.textContent = " " + commentPart.trim();
-        p.append(cSpan);
+        p.appendChild(cSpan);
       }
     } else {
       appendFormattedRuns(p, line || "\u200b");
     }
-    container.append(p);
+    container.appendChild(p);
   }
   return count > 0;
 }
@@ -476,19 +466,16 @@ function render(s: ViewerState): void {
     current.hidden !== s.hidden;
   let oldLayer: HTMLElement | null = null;
   if (changed) {
-    layers
-      .querySelectorAll(".previous-layer")
-      .forEach((el) => el.remove());
+    clearPreviousLayers();
     if (current?.text && !s.hidden) {
       oldLayer = layer.cloneNode(true) as HTMLElement;
       oldLayer.removeAttribute("id");
       oldLayer.classList.add("previous-layer");
-      oldLayer
-        .querySelectorAll("[id]")
-        .forEach((el) => el.removeAttribute("id"));
-      layers.prepend(oldLayer);
+      const ids = oldLayer.querySelectorAll("[id]");
+      for (let i = 0; i < ids.length; i++) ids[i].removeAttribute("id");
+      layers.insertBefore(oldLayer, layers.firstChild);
     }
-    lyrics.replaceChildren();
+    lyrics.textContent = "";
 
     // 1. Estrofe atual (HTML nítido e responsivo)
     renderStrophe(lyrics, s.text, false, s.showComments);
@@ -505,13 +492,13 @@ function render(s: ViewerState): void {
         2,
       );
       if (hasNext) {
-        lyrics.append(nextDiv);
+        lyrics.appendChild(nextDiv);
       }
     }
   }
   current = s;
   designLayer.hidden = !!s.hidden || !s.design;
-  designRenderer?.setScene(s.design ?? null);
+  designRenderer.setScene(s.design ?? null);
   document.title = (s.name || "") + " · Omni Presenter";
   document.body.style.background = s.transparent ? "transparent" : "#000";
   // Hide content, not the theme background, just like the physical projector.
@@ -527,9 +514,10 @@ function render(s: ViewerState): void {
     nextPreview.hidden = true;
   }
   lyrics.style.whiteSpace = "normal";
-  lyrics
-    .querySelectorAll<HTMLElement>(".paragraph")
-    .forEach((p) => (p.style.whiteSpace = o.wrap_text ? "pre-wrap" : "pre"));
+  const paragraphs = lyrics.querySelectorAll<HTMLElement>(".paragraph");
+  for (let i = 0; i < paragraphs.length; i++) {
+    paragraphs[i].style.whiteSpace = o.wrap_text ? "pre-wrap" : "pre";
+  }
   lyrics.style.opacity = String(o.text_opacity);
   lyrics.style.lineHeight = s.lineHeight || "1.2";
   lyrics.style.color = s.color || "#fff";
@@ -566,7 +554,7 @@ function render(s: ViewerState): void {
           o.video.start || 0,
           video.duration || 0,
         );
-        video.play().catch(() => {});
+        video.play()?.catch(() => {});
       };
     }
     video.loop = o.video.repeat !== false;
@@ -574,7 +562,7 @@ function render(s: ViewerState): void {
     video.style.objectFit = o.video.fit || "cover";
     video.style.transform = o.video.mirror ? "scaleX(-1)" : "none";
     video.style.filter = `saturate(${o.video.saturation ?? 1}) contrast(${o.video.contrast ?? 1})`;
-    if (video.paused && !video.ended) video.play().catch(() => {});
+    if (video.paused && !video.ended) video.play()?.catch(() => {});
   } else {
     video.pause();
   }
@@ -606,9 +594,7 @@ function render(s: ViewerState): void {
   if (changed) transition(oldLayer, s);
   if (s.hidden) {
     activeAnimations.forEach((a) => a.cancel());
-    layers
-      .querySelectorAll(".previous-layer")
-      .forEach((el) => el.remove());
+    clearPreviousLayers();
   }
 }
 
@@ -630,7 +616,7 @@ async function startShader(source: string): Promise<void> {
       return shader;
     };
     const fragment =
-      source === "builtin" ? await (await fetch("/shader.glsl")).text() : source;
+      source === "builtin" ? await requestText("/shader.glsl") : source;
     const vertex =
       "#version 300 es\nprecision highp float;out vec2 uv;void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*vec2(2,-2)+vec2(-1,1),0,1);uv=p;}";
     nextProgram = gl.createProgram()!;
@@ -751,6 +737,20 @@ function drawShader(now: number): void {
   requestAnimationFrame(drawShader);
 }
 
+function requestText(path: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("GET", path);
+    request.timeout = 2500;
+    request.onload = () => {
+      if (request.status >= 200 && request.status < 300) resolve(request.responseText);
+      else reject(Error(String(request.status)));
+    };
+    request.onerror = request.ontimeout = () => reject(Error("Falha na conexão"));
+    request.send();
+  });
+}
+
 let polling = false;
 let refreshPending = false;
 let pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -761,15 +761,8 @@ async function poll(): Promise<void> {
     return;
   }
   polling = true;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 2500);
   try {
-    const response = await fetch(
-      "/api/state/" + encodeURIComponent(screenId),
-      { cache: "no-store", signal: controller.signal },
-    );
-    if (!response.ok) throw Error(String(response.status));
-    const text = await response.text();
+    const text = await requestText("/api/state/" + encodeURIComponent(screenId));
     failures = 0;
     connection.hidden = true;
     if (text !== last) {
@@ -790,12 +783,11 @@ async function poll(): Promise<void> {
       last = "";
     }
   } finally {
-    clearTimeout(timeout);
     polling = false;
     clearTimeout(pollTimer);
     const delay = refreshPending
       ? 0
-      : screenId.startsWith("__control_")
+      : screenId.indexOf("__control_") === 0
         ? 100
         : 200;
     refreshPending = false;
@@ -805,7 +797,7 @@ async function poll(): Promise<void> {
 
 addEventListener("message", (event: MessageEvent) => {
   if (
-    screenId.startsWith("__control_") &&
+    screenId.indexOf("__control_") === 0 &&
     event.origin === location.origin &&
     event.source === parent &&
     (event.data as { type?: string })?.type === "control-refresh"

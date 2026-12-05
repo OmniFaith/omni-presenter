@@ -1,5 +1,6 @@
 import { $ } from "bun";
 import { resolve } from "path";
+import { transformAsync } from "@babel/core";
 
 const root = resolve(import.meta.dir, "..");
 const srcDir = resolve(import.meta.dir, "src");
@@ -13,6 +14,25 @@ async function run() {
   }
   await $`bun ${tsc} --rootDir src --outDir ${outDir}`;
   await $`rm -rf ${outDir}/types`;
+
+  // The iPad 2 runs iOS 9 Safari, which only loads classic scripts.
+  const viewer = await Bun.build({
+    entrypoints: [resolve(srcDir, "viewer/viewer.ts")],
+    target: "browser",
+    format: "iife",
+  });
+  const compatibleViewer = await transformAsync(await viewer.outputs[0].text(), {
+    babelrc: false,
+    configFile: false,
+    sourceType: "script",
+    presets: [["@babel/preset-env", {
+      targets: { ios: "9" },
+      forceAllTransforms: true,
+      modules: false,
+    }]],
+  });
+  if (!compatibleViewer?.code) throw new Error("Failed to compile the iOS 9 viewer");
+  await Bun.write(resolve(outDir, "viewer/viewer.js"), compatibleViewer.code);
 
   console.log("Copying HTML and CSS files to assets/web/...");
   await $`mkdir -p ${outDir}/control ${outDir}/viewer ${outDir}/chat`;

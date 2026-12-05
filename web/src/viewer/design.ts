@@ -67,7 +67,7 @@ export class DesignRenderer {
         image.src = layer.imageUrl;
         this.images.set(layer.imageUrl, image);
       }
-      if (layer.fontUrl && !this.fonts.has(layer.fontUrl)) {
+      if (layer.fontUrl && !this.fonts.has(layer.fontUrl) && typeof FontFace === "function" && document.fonts) {
         const name = "design-font-" + this.fonts.size;
         this.fonts.set(layer.fontUrl, { name, ready: false });
         const font = new FontFace(
@@ -148,13 +148,12 @@ export class DesignRenderer {
       if (shape) {
         ctx.fillStyle = color(layer.color);
         ctx.beginPath();
-        ctx.roundRect(
-          x,
-          y,
-          width,
-          height,
-          Math.max(0, Math.min((shape.radius * h) / 720, width / 2, height / 2)),
-        );
+        if (typeof ctx.roundRect === "function") {
+          const radius = Math.max(0, Math.min((shape.radius * h) / 720, width / 2, height / 2));
+          ctx.roundRect(x, y, width, height, radius);
+        } else {
+          ctx.rect(x, y, width, height);
+        }
         ctx.fill();
       } else if (layer.imageUrl) {
         const image = this.images.get(layer.imageUrl);
